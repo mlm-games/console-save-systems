@@ -11,3 +11,4 @@ readme = "README.md"
 [dependencies]
 gc-card = "0.1"
 gc-memcard = "0.12"
+tempfile = "3.27"

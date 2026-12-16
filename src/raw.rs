@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 
 use crate::{CardBackend, Error, NewSave, Result, SaveData, SaveInfo, dirent_of, info_from_dirent, padded};
 
+mod allocation;
+pub use allocation::edit_image;
+
 pub struct RawCard {
     path: PathBuf,
     card: gc_memcard::MemoryCard,
@@ -25,24 +28,25 @@ impl RawCard {
 
     pub fn empty(path: impl AsRef<Path>) -> Result<Self> {
         let mut builder = gc_memcard::CardBuilder::new();
-        builder.capacity(16 * 1024 * 1024);
+        builder.capacity(16 * 1024 * 1024 - gc_memcard::RESERVED_BLOCKS * gc_memcard::BLOCK);
         let bytes = builder.build().map_err(|e| Error::RawImage(e.to_string()))?;
         std::fs::write(path.as_ref(), &bytes)?;
         Self::open(path)
     }
 
-    fn rebuild(&mut self, saves: Vec<gc_memcard::Save>) -> Result<()> {
-        let mut builder = gc_memcard::CardBuilder::new();
-        builder.header_block(self.card.header_block().to_vec());
-        builder.capacity(self.card.capacity());
-        for save in saves {
-            builder.add(save);
+    fn edit(&mut self, index: Option<usize>, gci: Option<&[u8]>) -> Result<()> {
+        use std::io::Write;
+        let bytes = edit_image(&self.card, index, gci)?;
+        let next = gc_memcard::MemoryCard::parse(&bytes).map_err(|e| Error::RawImage(e.to_string()))?;
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        if std::fs::read(&self.path)? != self.card.image() {
+            return Err(Error::RawImage("card changed while open".into()));
         }
-        let bytes = builder.build().map_err(|e| Error::RawImage(e.to_string()))?;
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, &bytes)?;
-        std::fs::rename(&tmp, &self.path)?;
-        self.card = gc_memcard::MemoryCard::parse(&bytes).map_err(|e| Error::RawImage(e.to_string()))?;
+        temp.persist(&self.path).map_err(|e| e.error)?;
+        self.card = next;
         Ok(())
     }
 }
@@ -93,55 +97,37 @@ impl CardBackend for RawCard {
     }
 
     fn write_save(&mut self, new_save: &NewSave, data: &[u8]) -> Result<SaveInfo> {
-        let mut saves = self.card.saves().to_vec();
+        if data.is_empty() || data.len() > self.card.capacity() {
+            return Err(Error::RawImage("invalid save size".into()));
+        }
         let data = padded(data);
         let block_count = (data.len() / crate::BLOCK_SIZE) as u16;
-        let mut found = None;
-        for (i, save) in saves.iter_mut().enumerate() {
-            if save.game_code.as_bytes() == new_save.game_code
+        let found = self.card.saves().iter().position(|save| {
+            save.game_code.as_bytes() == new_save.game_code
                 && save.maker_code.as_bytes() == new_save.maker_code
                 && save.filename == new_save.file_name
-            {
-                save.data = data.clone();
-                if let Some(mut dir) = dirent_of(&save.dirent) {
-                    dir.time = new_save.timestamp;
-                    dir.block_count = block_count;
-                    save.dirent = dir.encode().to_vec();
-                }
-                found = Some(i);
-                break;
-            }
-        }
-        if found.is_none() {
-            let dir = gc_card::CardDir::new(
+        });
+        let mut gci = match found {
+            Some(index) => self.card.saves()[index].dirent.clone(),
+            None => gc_card::CardDir::new(
                 new_save.game_code,
                 new_save.maker_code,
                 new_save.file_name.as_bytes(),
                 block_count,
                 new_save.timestamp,
             )
-            .map_err(|e| Error::GciFolder(e.to_string()))?;
-            saves.push(gc_memcard::Save {
-                slot: 0,
-                game_code: String::from_utf8_lossy(&new_save.game_code).into_owned(),
-                maker_code: String::from_utf8_lossy(&new_save.maker_code).into_owned(),
-                filename: new_save.file_name.clone(),
-                dirent: dir.encode().to_vec(),
-                data,
-            });
-        }
-        self.rebuild(saves)?;
-        let index = found.unwrap_or_else(|| self.card.saves().len() - 1);
-        self.read_save(index).map(|read| read.info)
+            .map_err(|e| Error::RawImage(e.to_string()))?.encode().to_vec(),
+        };
+        gci[0x28..0x2c].copy_from_slice(&new_save.timestamp.to_be_bytes());
+        gci[0x38..0x3a].copy_from_slice(&block_count.to_be_bytes());
+        let dir = dirent_of(&gci).ok_or_else(|| Error::RawImage("bad directory entry".into()))?;
+        gci.extend_from_slice(&data);
+        self.edit(found, Some(&gci))?;
+        Ok(info_from_dirent(&dir, data.len()))
     }
 
     fn delete_save(&mut self, index: usize) -> Result<()> {
-        let mut saves = self.card.saves().to_vec();
-        if index >= saves.len() {
-            return Err(Error::InvalidIndex(index));
-        }
-        saves.remove(index);
-        self.rebuild(saves)
+        self.edit(Some(index), None)
     }
 }
 
