@@ -1,0 +1,13 @@
+[package]
+name = "console-save-systems"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MPL-2.0"
+description = "Unified GameCube memory-card save backends: raw card images and GCI folders"
+repository = "https://github.com/mlm-games/console-save-systems"
+readme = "README.md"
+
+[dependencies]
+gc-card = "0.1"
+gc-memcard = "0.12"
