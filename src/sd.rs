@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{Error, Result};
+use crate::Result;
 
 pub const SD_DIR: &str = "Nintendo 3DS";
 pub const SAVE_DIR: &str = "data";
@@ -49,10 +49,16 @@ impl SdCard {
     pub fn consoles(&self) -> Result<Vec<ConsoleDir>> {
         let mut out = Vec::new();
         for id0 in read_dirs(&self.root.join(SD_DIR))? {
+            let Some(id0_name) = file_name(&id0) else {
+                continue;
+            };
             for id1 in read_dirs(&id0)? {
+                let Some(id1_name) = file_name(&id1) else {
+                    continue;
+                };
                 out.push(ConsoleDir {
-                    id0: file_name(&id0)?,
-                    id1: file_name(&id1)?,
+                    id0: id0_name.clone(),
+                    id1: id1_name,
                     path: id1,
                 });
             }
@@ -66,18 +72,19 @@ impl SdCard {
         for console in self.consoles()? {
             for high in read_dirs(&console.path.join("title"))? {
                 for low in read_dirs(&high)? {
-                    let (Ok(high_id), Ok(low_id)) = (
-                        u32::from_str_radix(&file_name(&high)?, 16),
-                        u32::from_str_radix(&file_name(&low)?, 16),
-                    ) else {
+                    let (Some(high_id), Some(low_id)) = (title_half(&high), title_half(&low))
+                    else {
                         continue;
                     };
                     let save_path = low.join(SAVE_DIR).join(SAVE_FILE);
-                    let save = save_path.exists().then_some(save_path.clone());
-                    let save_size = match &save {
-                        Some(path) => fs::metadata(path)?.len(),
-                        None => 0,
+                    let save_meta = match fs::metadata(&save_path) {
+                        Ok(meta) if meta.is_file() => Some(meta),
+                        Ok(_) => None,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(error) => return Err(error.into()),
                     };
+                    let save = save_meta.is_some().then_some(save_path);
+                    let save_size = save_meta.map(|meta| meta.len()).unwrap_or(0);
                     out.push(TitleEntry {
                         title_id: (u64::from(high_id) << 32) | u64::from(low_id),
                         path: low,
@@ -92,7 +99,12 @@ impl SdCard {
 }
 
 fn read_dirs(path: &Path) -> Result<Vec<PathBuf>> {
-    if !path.is_dir() {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.is_dir() {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
@@ -106,12 +118,18 @@ fn read_dirs(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-fn file_name(path: &Path) -> Result<String> {
-    let name = path
-        .file_name()
+fn file_name(path: &Path) -> Option<String> {
+    path.file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| Error::SdLayout(format!("non-UTF-8 name under {}", path.display())))?;
-    Ok(name.to_string())
+        .map(str::to_string)
+}
+
+fn title_half(path: &Path) -> Option<u32> {
+    let name = path.file_name()?.to_str()?;
+    if name.len() != 8 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(name, 16).ok()
 }
 
 #[cfg(test)]
@@ -130,14 +148,14 @@ mod tests {
     fn walks_the_sd_title_layout() {
         let root = temp_root("sd");
         let title = root
-            .join(SD_DIR)
+            .join("Nintendo 3DS")
             .join("id0")
             .join("id1")
             .join("title")
             .join("00040000")
             .join("0017c100");
-        fs::create_dir_all(title.join(SAVE_DIR)).unwrap();
-        fs::write(title.join(SAVE_DIR).join(SAVE_FILE), [0_u8; 0x200]).unwrap();
+        fs::create_dir_all(title.join("data")).unwrap();
+        fs::write(title.join("data").join("00000001.sav"), [0_u8; 0x200]).unwrap();
         let card = SdCard::new(&root);
         let consoles = card.consoles().unwrap();
         assert_eq!(consoles.len(), 1);
@@ -150,6 +168,22 @@ mod tests {
         assert_eq!(titles[0].title_id, 0x0004_0000_0017_C100);
         assert_eq!(titles[0].save_size, 0x200);
         assert!(titles[0].save.is_some());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ignores_malformed_title_directories() {
+        let root = temp_root("sd-malformed");
+        let title = root
+            .join(SD_DIR)
+            .join("id0")
+            .join("id1")
+            .join("title")
+            .join("40000")
+            .join("+40000");
+        fs::create_dir_all(&title).unwrap();
+        let card = SdCard::new(&root);
+        assert!(card.titles().unwrap().is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 
