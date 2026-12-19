@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use crate::{CardBackend, Error, NewSave, Result, SaveData, SaveInfo, dirent_of, info_from_dirent, padded};
+use crate::{
+    CardBackend, Error, NewSave, Result, SaveData, SaveInfo, dirent_of, info_from_dirent, padded,
+};
 
 mod allocation;
 pub use allocation::edit_image;
@@ -13,7 +15,8 @@ pub struct RawCard {
 impl RawCard {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let bytes = std::fs::read(path.as_ref())?;
-        let card = gc_memcard::MemoryCard::parse(&bytes).map_err(|e| Error::RawImage(e.to_string()))?;
+        let card =
+            gc_memcard::MemoryCard::parse(&bytes).map_err(|e| Error::RawImage(e.to_string()))?;
         Ok(Self {
             path: path.as_ref().to_path_buf(),
             card,
@@ -29,7 +32,9 @@ impl RawCard {
     pub fn empty(path: impl AsRef<Path>) -> Result<Self> {
         let mut builder = gc_memcard::CardBuilder::new();
         builder.capacity(16 * 1024 * 1024 - gc_memcard::RESERVED_BLOCKS * gc_memcard::BLOCK);
-        let bytes = builder.build().map_err(|e| Error::RawImage(e.to_string()))?;
+        let bytes = builder
+            .build()
+            .map_err(|e| Error::RawImage(e.to_string()))?;
         std::fs::write(path.as_ref(), &bytes)?;
         Self::open(path)
     }
@@ -37,7 +42,8 @@ impl RawCard {
     fn edit(&mut self, index: Option<usize>, gci: Option<&[u8]>) -> Result<()> {
         use std::io::Write;
         let bytes = edit_image(&self.card, index, gci)?;
-        let next = gc_memcard::MemoryCard::parse(&bytes).map_err(|e| Error::RawImage(e.to_string()))?;
+        let next =
+            gc_memcard::MemoryCard::parse(&bytes).map_err(|e| Error::RawImage(e.to_string()))?;
         let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         temp.write_all(&bytes)?;
@@ -71,7 +77,11 @@ impl CardBackend for RawCard {
     }
 
     fn read_save(&self, index: usize) -> Result<SaveData> {
-        let save = self.card.saves().get(index).ok_or(Error::InvalidIndex(index))?;
+        let save = self
+            .card
+            .saves()
+            .get(index)
+            .ok_or(Error::InvalidIndex(index))?;
         let info = match dirent_of(&save.dirent) {
             Some(dir) => info_from_dirent(&dir, save.data.len()),
             None => SaveInfo {
@@ -92,7 +102,9 @@ impl CardBackend for RawCard {
         let total = (self.card.capacity() / crate::BLOCK_SIZE) as u32;
         let used: usize = self.card.saves().iter().map(|s| s.data.len()).sum();
         let used_blocks = (used.div_ceil(crate::BLOCK_SIZE)) as u32;
-        let free_entries = (crate::MAX_SAVES_PER_CARD - self.card.saves().len().min(crate::MAX_SAVES_PER_CARD)) as u32;
+        let free_entries = (crate::MAX_SAVES_PER_CARD
+            - self.card.saves().len().min(crate::MAX_SAVES_PER_CARD))
+            as u32;
         Ok((total.saturating_sub(used_blocks), free_entries))
     }
 
@@ -116,7 +128,9 @@ impl CardBackend for RawCard {
                 block_count,
                 new_save.timestamp,
             )
-            .map_err(|e| Error::RawImage(e.to_string()))?.encode().to_vec(),
+            .map_err(|e| Error::RawImage(e.to_string()))?
+            .encode()
+            .to_vec(),
         };
         gci[0x28..0x2c].copy_from_slice(&new_save.timestamp.to_be_bytes());
         gci[0x38..0x3a].copy_from_slice(&block_count.to_be_bytes());
@@ -149,7 +163,11 @@ mod tests {
     use crate::CardBackend as _;
 
     fn temp_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("console-save-systems-{}-{}", std::process::id(), name))
+        std::env::temp_dir().join(format!(
+            "console-save-systems-{}-{}",
+            std::process::id(),
+            name
+        ))
     }
 
     #[test]

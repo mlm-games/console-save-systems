@@ -8,6 +8,7 @@
 
 pub mod folder;
 pub mod raw;
+pub mod sd;
 
 use std::fmt;
 
@@ -19,6 +20,7 @@ pub enum Error {
     Io(std::io::Error),
     RawImage(String),
     GciFolder(String),
+    SdLayout(String),
     NotFound,
     InvalidIndex(usize),
 }
@@ -29,6 +31,7 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "io: {e}"),
             Error::RawImage(msg) => write!(f, "raw card: {msg}"),
             Error::GciFolder(msg) => write!(f, "gci folder: {msg}"),
+            Error::SdLayout(msg) => write!(f, "sd layout: {msg}"),
             Error::NotFound => write!(f, "save not found"),
             Error::InvalidIndex(i) => write!(f, "save index {i} out of range"),
         }

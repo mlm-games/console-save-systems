@@ -13,8 +13,13 @@ impl FolderCard {
         Ok(Self { slot })
     }
 
-    pub fn open_or_create(path: impl AsRef<Path>, game_code: [u8; 4], company: [u8; 2]) -> Result<Self> {
-        let slot = gc_card::CardSlot::open_or_create_folder(path.as_ref(), game_code, company).map_err(folder_err)?;
+    pub fn open_or_create(
+        path: impl AsRef<Path>,
+        game_code: [u8; 4],
+        company: [u8; 2],
+    ) -> Result<Self> {
+        let slot = gc_card::CardSlot::open_or_create_folder(path.as_ref(), game_code, company)
+            .map_err(folder_err)?;
         Ok(Self { slot })
     }
 
@@ -58,11 +63,15 @@ impl CardBackend for FolderCard {
 
     fn free_blocks(&self) -> Result<(u32, u32)> {
         let free = self.slot.free_blocks().map_err(folder_err)?;
-        Ok(((free.free_bytes / crate::BLOCK_SIZE as i32).max(0) as u32, free.free_files.max(0) as u32))
+        Ok((
+            (free.free_bytes / crate::BLOCK_SIZE as i32).max(0) as u32,
+            free.free_files.max(0) as u32,
+        ))
     }
 
     fn write_save(&mut self, save: &NewSave, data: &[u8]) -> Result<SaveInfo> {
-        self.slot.set_game_and_company(save.game_code, save.maker_code);
+        self.slot
+            .set_game_and_company(save.game_code, save.maker_code);
         let data = padded(data);
         let handle = match self.slot.open(&save.file_name) {
             Ok(handle) => handle,
@@ -86,8 +95,13 @@ impl CardBackend for FolderCard {
     }
 
     fn delete_save(&mut self, index: usize) -> Result<()> {
-        let info = self.saves()?.into_iter().nth(index).ok_or(Error::InvalidIndex(index))?;
-        self.slot.set_game_and_company(info.game_code, info.maker_code);
+        let info = self
+            .saves()?
+            .into_iter()
+            .nth(index)
+            .ok_or(Error::InvalidIndex(index))?;
+        self.slot
+            .set_game_and_company(info.game_code, info.maker_code);
         self.slot.delete(&info.file_name).map_err(folder_err)
     }
 }
@@ -98,7 +112,11 @@ mod tests {
     use crate::CardBackend as _;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("console-save-systems-{}-{}", std::process::id(), name));
+        let dir = std::env::temp_dir().join(format!(
+            "console-save-systems-{}-{}",
+            std::process::id(),
+            name
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
